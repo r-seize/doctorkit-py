@@ -64,6 +64,47 @@ def command_check(
     return _check
 
 
+def git_status_check(*, cwd: Optional[str] = None) -> Callable[[], CheckResult]:
+    """Return a check function that verifies the git working tree at *cwd* is clean.
+
+    Fails with the number of uncommitted changes if ``git status --porcelain``
+    reports any, or if *cwd* is not a git repository.
+    """
+    def _check() -> CheckResult:
+        try:
+            result = subprocess.run(
+                ["git", "status", "--porcelain"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                cwd=cwd,
+            )
+            if result.returncode != 0:
+                message = result.stderr.strip() or "git status failed"
+                return CheckResult(
+                    status="fail",
+                    message=f"git status failed: {message}",
+                    hint="Ensure git is installed and this directory is a git repository",
+                )
+
+            changed = [line for line in result.stdout.split("\n") if line.strip()]
+            if not changed:
+                return CheckResult(status="ok", message="working tree clean")
+            return CheckResult(
+                status="fail",
+                message=f"{len(changed)} uncommitted change(s)",
+                hint="Run: git status",
+            )
+        except Exception as exc:  # noqa: BLE001
+            return CheckResult(
+                status="fail",
+                message=f"git status failed: {exc}",
+                hint="Ensure git is installed and this directory is a git repository",
+            )
+
+    return _check
+
+
 def _extract_version(text: str) -> Optional[str]:
     m = re.search(r"(\d+\.\d+(?:\.\d+)?)", text)
     return m.group(1) if m else None

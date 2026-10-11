@@ -1,6 +1,7 @@
 """Comprehensive tests for doctorkit Python implementation."""
 import io
 import json
+import re
 import time
 
 import pytest
@@ -367,6 +368,54 @@ class TestFiltering:
 
 
 # ---------------------------------------------------------------------------
+# enabled
+# ---------------------------------------------------------------------------
+
+
+class TestEnabled:
+    def test_runs_when_enabled_omitted(self):
+        d = _doctor()
+        d.add("a", lambda: CheckResult(status="ok", message="ok"), tag="t")
+        _, data = _run_json(d)
+        assert len(data["checks"]) == 1
+
+    def test_excludes_when_enabled_false(self):
+        d = _doctor()
+        d.add("a", lambda: CheckResult(status="ok", message="ok"), tag="t", enabled=False)
+        _, data = _run_json(d)
+        assert data["checks"] == []
+
+    def test_evaluates_callable_at_run_time(self):
+        d = _doctor()
+        flag = {"on": False}
+        d.add("a", lambda: CheckResult(status="ok", message="ok"), tag="t", enabled=lambda: flag["on"])
+        _, data_off = _run_json(d)
+        assert data_off["checks"] == []
+        flag["on"] = True
+        _, data_on = _run_json(d)
+        assert len(data_on["checks"]) == 1
+
+    def test_disabled_dependency_does_not_block_dependents(self):
+        d = _doctor()
+        d.add("dep", lambda: CheckResult(status="fail", message="fail"), tag="t", enabled=False)
+        d.add("child", lambda: CheckResult(status="ok", message="ok"), tag="t", depends_on=["dep"])
+        _, data = _run_json(d)
+        assert len(data["checks"]) == 1
+        assert data["checks"][0]["name"] == "child"
+        assert data["checks"][0]["status"] == "ok"
+
+    def test_works_through_decorator(self):
+        d = _doctor()
+
+        @d.check("a", tag="t", enabled=False)
+        def _a():
+            return CheckResult(status="ok", message="ok")
+
+        _, data = _run_json(d)
+        assert data["checks"] == []
+
+
+# ---------------------------------------------------------------------------
 # JSON output
 # ---------------------------------------------------------------------------
 
@@ -390,6 +439,7 @@ class TestJsonOutput:
         assert data["exit_code"] == code == 1
         assert data["summary"]["ok"] == 1
         assert data["summary"]["fail"] == 1
+        assert data["summary"]["total"] == 2
 
         auth = next(c for c in data["checks"] if c["name"] == "auth")
         assert auth["hint"] == "set key"
@@ -1338,6 +1388,7 @@ class TestRunDetailed:
         assert result.summary.fail == 1
         assert result.summary.warn == 0
         assert result.summary.skipped == 0
+        assert result.summary.total == 2
 
     def test_checks_list_has_all_fields(self):
         d = _doctor()
@@ -1573,3 +1624,113 @@ class TestErrorSummaryAndTotalMs:
         d = _doctor()
         d.add("a", lambda: CheckResult(status="ok", message="ok"), tag="t")
         assert d.run_detailed(output=io.StringIO()).summary.error == 0
+
+
+# ---------------------------------------------------------------------------
+# Markdown output
+# ---------------------------------------------------------------------------
+
+
+class TestMarkdownOutput:
+    def _run_markdown(self, d: Doctor, **kwargs) -> tuple[int, str]:
+        out = io.StringIO()
+        code = d.run(markdown=True, output=out, **kwargs)
+        return code, out.getvalue()
+
+    def test_starts_with_heading_and_table_header(self):
+        d = _doctor()
+        d.add("a", lambda: CheckResult(status="ok", message="ok"), tag="t")
+        _, md = self._run_markdown(d)
+        assert "## doctorkit results" in md
+        assert "| Status | Check | Tag | Duration | Message |" in md
+
+    def test_includes_a_row_per_check(self):
+        d = _doctor()
+        d.add("net", lambda: CheckResult(status="ok", message="reachable"), tag="network")
+        d.add("auth", lambda: CheckResult(status="fail", message="missing", hint="set it"), tag="auth")
+        _, md = self._run_markdown(d)
+        assert "| OK | net | network |" in md
+        assert "| FAIL | auth | auth |" in md
+        assert "missing — set it" in md
+
+    def test_ends_with_bold_summary_line(self):
+        d = _doctor()
+        d.add("a", lambda: CheckResult(status="ok", message="ok"), tag="t")
+        d.add("b", lambda: CheckResult(status="fail", message="bad"), tag="t")
+        _, md = self._run_markdown(d)
+        assert re.search(r"\*\*1 ok, 1 fail - \d+ms total\*\*", md)
+
+    def test_exit_code_still_correct(self):
+        d = _doctor()
+        d.add("a", lambda: CheckResult(status="fail", message="bad"), tag="t")
+        code, _ = self._run_markdown(d)
+        assert code == 1
+
+    def test_no_ansi_escape_codes(self):
+        d = _doctor()
+        d.add("a", lambda: CheckResult(status="ok", message="ok"), tag="t")
+        _, md = self._run_markdown(d)
+        assert "\033[" not in md
+
+    def test_markdown_file_writes_independently_of_flag(self, tmp_path):
+        d = _doctor()
+        d.add("a", lambda: CheckResult(status="ok", message="ok"), tag="t")
+        target = tmp_path / "summary.md"
+        d.run(markdown_file=str(target), output=io.StringIO())
+        content = target.read_text()
+        assert "## doctorkit results" in content
+
+
+# ---------------------------------------------------------------------------
+# GitHub Actions annotations
+# ---------------------------------------------------------------------------
+
+
+class TestGithubActionsAnnotations:
+    def _run_gha(self, d: Doctor, **kwargs) -> tuple[int, str]:
+        out = io.StringIO()
+        code = d.run(github_actions=True, output=out, **kwargs)
+        return code, out.getvalue()
+
+    def test_emits_error_for_fail_check(self):
+        d = _doctor()
+        d.add(
+            "broken",
+            lambda: CheckResult(status="fail", message="key missing", hint="set it"),
+            tag="auth",
+        )
+        _, text = self._run_gha(d)
+        assert "::error title=auth/broken::key missing — set it" in text
+
+    def test_emits_warning_for_warn_check(self):
+        d = _doctor()
+        d.add("c", lambda: CheckResult(status="warn", message="somewhat slow"), tag="t")
+        _, text = self._run_gha(d)
+        assert "::warning title=t/c::somewhat slow" in text
+
+    def test_no_annotation_for_ok_check(self):
+        d = _doctor()
+        d.add("c", lambda: CheckResult(status="ok", message="fine"), tag="t")
+        _, text = self._run_gha(d)
+        assert "::error" not in text
+        assert "::warning" not in text
+
+    def test_still_prints_human_output(self):
+        d = _doctor()
+        d.add("c", lambda: CheckResult(status="fail", message="bad"), tag="t")
+        code, text = self._run_gha(d)
+        assert "[FAIL] c: bad" in text
+        assert code == 1
+
+    def test_suppressed_in_json_mode(self):
+        d = _doctor()
+        d.add("c", lambda: CheckResult(status="fail", message="bad"), tag="t")
+        out = io.StringIO()
+        d.run(github_actions=True, json_output=True, output=out)
+        assert "::error" not in out.getvalue()
+
+    def test_escapes_newlines_and_percent(self):
+        d = _doctor()
+        d.add("c", lambda: CheckResult(status="fail", message="line1\nline2 100%"), tag="t")
+        _, text = self._run_gha(d)
+        assert "::error title=t/c::line1%0Aline2 100%25" in text

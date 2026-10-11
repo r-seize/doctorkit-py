@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 from typing import Callable, Optional
 
@@ -91,5 +92,42 @@ def disk_space_check(
                 hint=f"Free up disk space on the volume containing {target}",
             )
         return CheckResult(status="ok", message=f"{target}: {free_gb:.1f} GB free")
+
+    return _check
+
+
+def file_content_check(
+    path: str,
+    pattern: str,
+    *,
+    should_match: bool = True,
+) -> Callable[[], CheckResult]:
+    """Return a check function that verifies *path* matches (regex) *pattern*.
+
+    Fails when the file cannot be read, or when whether *pattern* is found
+    does not match *should_match* (default ``True`` - the pattern must be
+    present; pass ``should_match=False`` to assert it's absent instead).
+    """
+    def _check() -> CheckResult:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                content = f.read()
+        except OSError as exc:
+            return CheckResult(status="fail", message=f"Cannot read {path}: {exc}")
+
+        matched = re.search(pattern, content) is not None
+        if matched == should_match:
+            verb = "matches" if should_match else "does not match"
+            return CheckResult(status="ok", message=f"{path} {verb} {pattern!r}")
+
+        if should_match:
+            return CheckResult(
+                status="fail",
+                message=f"{path} does not contain expected pattern {pattern!r}",
+            )
+        return CheckResult(
+            status="fail",
+            message=f"{path} contains forbidden pattern {pattern!r}",
+        )
 
     return _check

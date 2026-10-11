@@ -4,6 +4,7 @@ All checks use Python stdlib only (socket, ssl, urllib).
 """
 from __future__ import annotations
 
+import errno
 import socket
 import ssl
 import time
@@ -73,6 +74,39 @@ def tcp_check(
                 message=f"{host}:{port} unreachable: {exc}",
                 hint=f"Ensure the service is running on {host}:{port}",
             )
+
+    return _check
+
+
+def port_available_check(
+    port: int,
+    *,
+    host: str = "0.0.0.0",
+) -> Callable[[], CheckResult]:
+    """Return a check function that verifies *port* is free on *host*.
+
+    The opposite of :func:`tcp_check`: it binds a socket to *port* and
+    releases it immediately, failing if the port is already taken.
+    """
+    def _check() -> CheckResult:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            sock.bind((host, port))
+        except OSError as exc:
+            if getattr(exc, "errno", None) == errno.EADDRINUSE:
+                return CheckResult(
+                    status="fail",
+                    message=f"Port {port} is already in use",
+                    hint=f"Stop the process using port {port}, or choose a different port",
+                )
+            return CheckResult(
+                status="fail",
+                message=f"Cannot bind port {port}: {exc}",
+            )
+        else:
+            return CheckResult(status="ok", message=f"Port {port} is available")
+        finally:
+            sock.close()
 
     return _check
 

@@ -9,11 +9,12 @@ from doctorkit.checks.env import env_check, envfile_check, envfile_vars_check
 from doctorkit.checks.filesystem import (
     dir_exists_check,
     disk_space_check,
+    file_content_check,
     file_exists_check,
     writable_check,
 )
-from doctorkit.checks.network import ssl_cert_check
-from doctorkit.checks.process import command_check, _extract_version, _version_gte
+from doctorkit.checks.network import port_available_check, ssl_cert_check
+from doctorkit.checks.process import command_check, git_status_check, _extract_version, _version_gte
 
 
 # ---------------------------------------------------------------------------
@@ -155,6 +156,45 @@ class TestDiskSpaceCheck:
 
 
 # ---------------------------------------------------------------------------
+# file_content_check
+# ---------------------------------------------------------------------------
+
+
+class TestFileContentCheck:
+    def _tmp_file(self, tmp_path, content="hello world\nversion: 1.2.3\n"):
+        p = tmp_path / "a.txt"
+        p.write_text(content)
+        return str(p)
+
+    def test_ok_when_pattern_matches(self, tmp_path):
+        path = self._tmp_file(tmp_path)
+        result = file_content_check(path, r"version: \d+\.\d+\.\d+")()
+        assert result.status == "ok"
+
+    def test_fail_when_pattern_does_not_match(self, tmp_path):
+        path = self._tmp_file(tmp_path)
+        result = file_content_check(path, r"nonexistent-pattern")()
+        assert result.status == "fail"
+        assert "does not contain" in result.message
+
+    def test_ok_when_should_match_false_and_absent(self, tmp_path):
+        path = self._tmp_file(tmp_path)
+        result = file_content_check(path, r"forbidden", should_match=False)()
+        assert result.status == "ok"
+
+    def test_fail_when_should_match_false_and_present(self, tmp_path):
+        path = self._tmp_file(tmp_path)
+        result = file_content_check(path, r"hello", should_match=False)()
+        assert result.status == "fail"
+        assert "forbidden" in result.message
+
+    def test_fail_when_file_does_not_exist(self):
+        result = file_content_check("/nonexistent/path/xyz", r"a")()
+        assert result.status == "fail"
+        assert "Cannot read" in result.message
+
+
+# ---------------------------------------------------------------------------
 # ssl_cert_check
 # ---------------------------------------------------------------------------
 
@@ -247,6 +287,63 @@ class TestSslCertCheck:
 # ---------------------------------------------------------------------------
 # process checks
 # ---------------------------------------------------------------------------
+
+
+class TestPortAvailableCheck:
+    def test_ok_on_free_port(self):
+        result = port_available_check(58391)()
+        assert result.status == "ok"
+        assert "available" in result.message
+
+    def test_fail_when_port_already_bound(self):
+        import socket as _socket
+
+        server = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
+        server.bind(("0.0.0.0", 58392))
+        server.listen(1)
+        try:
+            result = port_available_check(58392)()
+            assert result.status == "fail"
+            assert "already in use" in result.message
+        finally:
+            server.close()
+
+
+class TestGitStatusCheck:
+    def test_returns_callable(self):
+        assert callable(git_status_check())
+
+    def test_ok_on_clean_repo(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            subprocess.run(["git", "init", "-q"], cwd=tmp_dir, check=True)
+            subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=tmp_dir, check=True)
+            subprocess.run(["git", "config", "user.name", "test"], cwd=tmp_dir, check=True)
+            with open(os.path.join(tmp_dir, "a.txt"), "w") as f:
+                f.write("hello")
+            subprocess.run(["git", "add", "."], cwd=tmp_dir, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=tmp_dir, check=True)
+
+            result = git_status_check(cwd=tmp_dir)()
+            assert result.status == "ok"
+
+    def test_fail_on_uncommitted_changes(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            subprocess.run(["git", "init", "-q"], cwd=tmp_dir, check=True)
+            with open(os.path.join(tmp_dir, "a.txt"), "w") as f:
+                f.write("hello")
+
+            result = git_status_check(cwd=tmp_dir)()
+            assert result.status == "fail"
+            assert "uncommitted change" in result.message
+
+    def test_fail_when_not_a_git_repository(self):
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            result = git_status_check(cwd=tmp_dir)()
+            assert result.status == "fail"
 
 
 class TestCommandCheck:

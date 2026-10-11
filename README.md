@@ -34,6 +34,8 @@
   - [JSON output](#json-output)
   - [TAP output](#tap-output)
   - [JUnit XML output](#junit-xml-output)
+  - [GitHub Actions annotations](#github-actions-annotations)
+  - [Markdown output](#markdown-output)
 - [Exit codes](#exit-codes)
 - [Listing checks without running](#listing-checks-without-running)
 - [Fix callbacks](#fix-callbacks)
@@ -209,6 +211,7 @@ for port in [5432, 6379, 9200]:
 | `retry_delay` | `float` | `1.0` | Seconds to wait between retries |
 | `slow_threshold_ms` | `float \| None` | `None` | Flag this check as slow if it passes but takes longer than this many ms. Overrides any global threshold. |
 | `fix_fn` | `callable \| None` | `None` | Optional repair function. Called automatically when `run(fix=True)` and this check fails. See [Fix callbacks](#fix-callbacks). |
+| `enabled` | `bool \| callable` | `True` | Whether this check is registered for the run. A disabled check behaves as if it were never registered - it doesn't run, doesn't appear in results, and doesn't block dependents. Useful for conditional checks, e.g. `enabled=lambda: "CI" not in os.environ`. |
 
 ### Return values
 
@@ -239,6 +242,9 @@ exit_code = doctor.run(
     json_output=False,             # structured JSON output
     junit_xml=False,               # JUnit XML output (for CI)
     tap=False,                     # TAP version 13 output
+    github_actions=False,          # emit ::error::/::warning:: annotations
+    markdown=False,                # Markdown results table instead of human output
+    markdown_file="summary.md",    # also write the Markdown table to this file
     json_file="results.json",      # also write JSON to this file
     junit_file="results.xml",      # also write JUnit XML to this file
     fail_fast=False,               # stop after first failure
@@ -381,9 +387,12 @@ doctor.run(json_file="results.json", junit_file="results.xml")
 
 # json_file + json_output stdout are independent
 doctor.run(json_output=True, json_file="results.json")
+
+# Write a Markdown step summary without changing stdout format
+doctor.run(markdown_file=os.environ.get("GITHUB_STEP_SUMMARY"))
 ```
 
-`json_file` and `junit_file` are fully independent of the `json_output` and `junit_xml` stdout options. All combinations are valid.
+`json_file`, `junit_file`, and `markdown_file` are fully independent of the `json_output`, `junit_xml`, and `markdown` stdout options. All combinations are valid.
 
 ### Programmatic access: run_detailed()
 
@@ -484,7 +493,8 @@ Badges are colored only when writing to a TTY. In non-TTY mode (CI, pipes, redir
     "fail": 1,
     "error": 0,
     "skipped": 1,
-    "slow": 0
+    "slow": 0,
+    "total": 3
   },
   "exit_code": 1,
   "total_ms": 347.2
@@ -531,6 +541,40 @@ Each test line uses the `tag/check-name` format. Skipped checks include a `# SKI
 ```
 
 Checks are grouped into `<testsuite>` elements by tag. Skipped checks include the cascade reason. Failed checks include the message and traceback when available.
+
+### GitHub Actions annotations
+
+`github_actions=True` emits a [workflow command](https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions) line for every `fail`, `error`, or `warn` check, so it surfaces as an inline annotation on the PR diff and in the job summary - in addition to the normal human output.
+
+```
+::error title=auth/api-key-set::ANTHROPIC_API_KEY is not set — Run: export ANTHROPIC_API_KEY=sk-ant-...
+
+[auth]
+  [FAIL] api-key-set: ANTHROPIC_API_KEY is not set (12ms)
+    -> Run: export ANTHROPIC_API_KEY=sk-ant-...
+```
+
+`fail`/`error` checks emit `::error::`, `warn` checks emit `::warning::`. Ignored when combined with `json_output`, `junit_xml`, or `tap` - those formats are self-contained.
+
+### Markdown output
+
+`markdown=True` emits a Markdown results table instead of human-readable output - suitable for a PR comment body. `markdown_file` writes the same table to a file independently of the stdout format, which pairs naturally with GitHub's `$GITHUB_STEP_SUMMARY`:
+
+```python
+doctor.run(markdown_file=os.environ.get("GITHUB_STEP_SUMMARY"))
+```
+
+```markdown
+## doctorkit results
+
+| Status | Check | Tag | Duration | Message |
+|---|---|---|---|---|
+| OK | network-reachable | network | 12ms | internet reachable |
+| FAIL | api-key-set | auth | 12ms | ANTHROPIC_API_KEY is not set — Run: export ANTHROPIC_API_KEY=sk-ant-... |
+| SKIPPED | api-key-format | auth | - | depends on 'api-key-set' which failed |
+
+**1 ok, 1 fail, 1 skipped - 347ms total**
+```
 
 
 ## Exit codes
@@ -640,7 +684,7 @@ The `has_fix` field on `CheckInfo` (returned by `list_checks()`) indicates wheth
 ### network
 
 ```python
-from doctorkit.checks.network import http_check, tcp_check, dns_check, ssl_cert_check
+from doctorkit.checks.network import http_check, tcp_check, dns_check, ssl_cert_check, port_available_check
 
 # HTTP HEAD request - verifies URL responds with expected status
 doctor.add("api-health", http_check("https://api.example.com/health"), tag="network")
@@ -656,6 +700,9 @@ doctor.add("dns-api", dns_check("api.example.com"), tag="network")
 # SSL certificate validity - warns when expiry is within min_days_remaining (default 14)
 doctor.add("ssl-api",  ssl_cert_check("api.example.com"), tag="network")
 doctor.add("ssl-site", ssl_cert_check("example.com", min_days_remaining=30), tag="network")
+
+# Port availability - verifies a local port is free (opposite of tcp_check)
+doctor.add("port-3000", port_available_check(3000), tag="network")
 ```
 
 ### env
@@ -677,7 +724,13 @@ doctor.add("env-vars", envfile_vars_check(".env.example", env_file=".env"), tag=
 ### filesystem
 
 ```python
-from doctorkit.checks.filesystem import dir_exists_check, file_exists_check, writable_check, disk_space_check
+from doctorkit.checks.filesystem import (
+    dir_exists_check,
+    file_exists_check,
+    writable_check,
+    disk_space_check,
+    file_content_check,
+)
 
 doctor.add("logs-dir",   dir_exists_check("logs"), tag="filesystem")
 doctor.add("config",     file_exists_check("config.yaml"), tag="filesystem")
@@ -686,21 +739,28 @@ doctor.add("tmp-write",  writable_check("/tmp"), tag="filesystem")
 # Disk space - fails when free space falls below min_free_gb (default 1 GB)
 doctor.add("disk-home",  disk_space_check(), tag="filesystem")             # checks home dir, 1 GB min
 doctor.add("disk-data",  disk_space_check("/data", min_free_gb=5), tag="filesystem")
+
+# File content - verifies a file matches (or doesn't match) a pattern
+doctor.add("version-pin", file_content_check("pyproject.toml", r'version = "\d'), tag="filesystem")
+doctor.add("no-todo",     file_content_check("src/app.py", r"TODO", should_match=False), tag="filesystem")
 ```
 
 ### process
 
 ```python
-from doctorkit.checks.process import command_check
+from doctorkit.checks.process import command_check, git_status_check
 
 # Verify a command exists on PATH, optionally enforce a minimum version
 doctor.add("node",   command_check("node",   min_version="18.0"), tag="tools")
 doctor.add("python", command_check("python3", min_version="3.9"), tag="tools")
 doctor.add("docker", command_check("docker"), tag="tools")
 doctor.add("git",    command_check("git",    min_version="2.0"), tag="tools")
+
+# Working tree clean - fails when `git status --porcelain` reports changes
+doctor.add("git-clean", git_status_check(), tag="tools")
 ```
 
-`command_check` uses `shutil.which` to locate the command and `subprocess` to read its version output. No external dependencies required.
+`command_check` uses `shutil.which` to locate the command and `subprocess` to read its version output. `git_status_check` shells out to `git status --porcelain`. No external dependencies required.
 
 
 ## CLI: doctorkit init
@@ -741,7 +801,7 @@ python doctor.py --json    # JSON output for CI
 Creates a new, empty doctor instance. Each CLI command or test suite typically creates its own.
 
 
-### `@doctor.check(name, *, tag, depends_on, warn_only, timeout, retries, retry_delay, slow_threshold_ms, fix_fn)`
+### `@doctor.check(name, *, tag, depends_on, warn_only, timeout, retries, retry_delay, slow_threshold_ms, fix_fn, enabled)`
 
 Decorator that registers a check function. See [Check parameters](#check-parameters) for all options.
 
@@ -756,13 +816,14 @@ Decorator that registers a check function. See [Check parameters](#check-paramet
     retry_delay          = 1.0,
     slow_threshold_ms    = None,
     fix_fn               = None,
+    enabled              = True,
 )
 def my_check():
     return CheckResult(status="ok", message="all good")
 ```
 
 
-### `doctor.add(name, fn, *, tag, depends_on, warn_only, timeout, retries, retry_delay, slow_threshold_ms, fix_fn)`
+### `doctor.add(name, fn, *, tag, depends_on, warn_only, timeout, retries, retry_delay, slow_threshold_ms, fix_fn, enabled)`
 
 Programmatic alternative to `@doctor.check`. Accepts the same keyword arguments.
 
@@ -790,6 +851,9 @@ Executes all checks and returns an exit code. Full parameters:
 | `json_output` | `bool` | `False` | Emit a JSON object instead of human output |
 | `junit_xml` | `bool` | `False` | Emit JUnit XML instead of human output |
 | `tap` | `bool` | `False` | Emit TAP version 13 output instead of human output |
+| `github_actions` | `bool` | `False` | Emit `::error::`/`::warning::` GitHub Actions annotations alongside the normal output |
+| `markdown` | `bool` | `False` | Emit a Markdown results table instead of human output |
+| `markdown_file` | `str \| None` | `None` | Write the Markdown table to this file path, independently of stdout format |
 | `fail_fast` | `bool` | `False` | Stop after the first `fail` or `error` |
 | `max_failures` | `int \| None` | `None` | Stop after this many cumulative failures/errors |
 | `slow_threshold_ms` | `float \| None` | `None` | Flag passing checks that exceed this duration in ms |
@@ -840,6 +904,7 @@ class RunSummary:
     skipped: int
     slow: int
     error: int = 0  # subset of fail: checks that raised an unexpected exception
+    total: int = 0  # ok + warn + fail + skipped
 ```
 
 

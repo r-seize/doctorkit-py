@@ -6,7 +6,7 @@ Internal types (_CheckDef, _FixRunResult, _Result) stay private to the package.
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Callable, List, Literal, Optional
+from typing import Any, Callable, List, Literal, Optional, Union
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -65,6 +65,7 @@ class _CheckDef:
     retry_delay: float
     slow_threshold_ms: Optional[float]
     fix_fn: Optional[Callable[[], Any]] = None
+    enabled: Union[bool, Callable[[], bool]] = True
 
 
 @dataclasses.dataclass
@@ -76,6 +77,7 @@ class RunSummary:
     skipped: int
     slow: int
     error: int = 0  # subset of fail: checks that raised an unexpected exception
+    total: int = 0  # ok + warn + fail + skipped
 
 
 @dataclasses.dataclass

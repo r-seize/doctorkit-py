@@ -181,6 +181,100 @@ def _render_tap(results: List[_Result]) -> str:
     return "\n".join(lines)
 
 
+# ---------------------------------------------------------------------------
+# GitHub Actions workflow command annotations
+# ---------------------------------------------------------------------------
+
+# Escaping rules per the GitHub Actions workflow commands spec:
+# https://docs.github.com/en/actions/using-workflows/workflow-commands-for-github-actions
+def _gha_escape_data(s: str) -> str:
+    return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _gha_escape_property(s: str) -> str:
+    return _gha_escape_data(s).replace(":", "%3A").replace(",", "%2C")
+
+
+def _gha_annotation(r: _Result) -> "str | None":
+    """Render a single ``::error::``/``::warning::`` workflow command for a
+    fail/warn/error result, so it surfaces as a GitHub Actions annotation.
+    Returns ``None`` for statuses that don't warrant an annotation.
+    """
+    if r.status not in ("fail", "warn", "error"):
+        return None
+
+    command = "warning" if r.status == "warn" else "error"
+    title = _gha_escape_property(f"{r.tag}/{r.name}")
+    body = f"{r.message} — {r.hint}" if r.hint else r.message
+
+    return f"::{command} title={title}::{_gha_escape_data(body)}"
+
+
+# ---------------------------------------------------------------------------
+# Markdown summary renderer
+# ---------------------------------------------------------------------------
+
+_MARKDOWN_LABELS: Dict[str, str] = {
+    "ok": "OK",
+    "warn": "WARN",
+    "fail": "FAIL",
+    "skipped": "SKIPPED",
+    "error": "ERROR",
+}
+
+
+def _escape_markdown_cell(s: str) -> str:
+    return s.replace("|", "\\|").replace("\n", " ").replace("\r", " ")
+
+
+def _render_markdown(results: List[_Result], total_ms: float) -> str:
+    """Render check results as a Markdown table plus a bold summary line -
+    suitable for ``$GITHUB_STEP_SUMMARY`` or a PR comment body.
+    """
+    lines: List[str] = [
+        "## doctorkit results",
+        "",
+        "| Status | Check | Tag | Duration | Message |",
+        "|---|---|---|---|---|",
+    ]
+
+    for r in results:
+        status = _MARKDOWN_LABELS.get(r.status, r.status.upper())
+        duration = f"{round(r.duration_ms)}ms" if r.duration_ms else "-"
+        if r.status == "skipped":
+            message = r.skip_reason or ""
+        elif r.hint:
+            message = f"{r.message} — {r.hint}"
+        else:
+            message = r.message
+
+        lines.append(
+            f"| {status} | {_escape_markdown_cell(r.name)} | {_escape_markdown_cell(r.tag)} "
+            f"| {duration} | {_escape_markdown_cell(message)} |"
+        )
+
+    ok_n = sum(1 for r in results if r.status == "ok")
+    warn_n = sum(1 for r in results if r.status == "warn")
+    fail_n = sum(1 for r in results if r.status in ("fail", "error"))
+    skip_n = sum(1 for r in results if r.status == "skipped")
+
+    parts: List[str] = []
+    if ok_n:
+        parts.append(f"{ok_n} ok")
+    if warn_n:
+        parts.append(f"{warn_n} warn")
+    if fail_n:
+        parts.append(f"{fail_n} fail")
+    if skip_n:
+        parts.append(f"{skip_n} skipped")
+
+    summary = ", ".join(parts) or "0 checks"
+    lines.append("")
+    lines.append(f"**{summary} - {total_ms:.0f}ms total**")
+
+    return "\n".join(lines)
+
+
 def _render_junit_xml(results: List[_Result]) -> str:
     """Render check results as a JUnit XML string."""
     seen_tags: List[str] = []

@@ -10,7 +10,7 @@ import dataclasses
 import json
 import sys
 import time
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar, Union
 
 from ._types import (
     CheckInfo,
@@ -32,6 +32,8 @@ from ._renderer import (
     _print_result,
     _render_junit_xml,
     _render_tap,
+    _gha_annotation,
+    _render_markdown,
 )
 
 _F = TypeVar("_F", bound=Callable[..., Any])
@@ -63,6 +65,7 @@ class Doctor:
         retry_delay: float = 1.0,
         slow_threshold_ms: Optional[float] = None,
         fix_fn: Optional[Callable[[], Any]] = None,
+        enabled: Union[bool, Callable[[], bool]] = True,
     ) -> Callable[[_F], _F]:
         """Decorator that registers a check function."""
 
@@ -79,6 +82,7 @@ class Doctor:
                     retry_delay=retry_delay,
                     slow_threshold_ms=slow_threshold_ms,
                     fix_fn=fix_fn,
+                    enabled=enabled,
                 )
             )
             return fn
@@ -98,6 +102,7 @@ class Doctor:
         retry_delay: float = 1.0,
         slow_threshold_ms: Optional[float] = None,
         fix_fn: Optional[Callable[[], Any]] = None,
+        enabled: Union[bool, Callable[[], bool]] = True,
     ) -> None:
         """Programmatic alternative to ``@doctor.check``.
 
@@ -116,6 +121,7 @@ class Doctor:
                 retry_delay=retry_delay,
                 slow_threshold_ms=slow_threshold_ms,
                 fix_fn=fix_fn,
+                enabled=enabled,
             )
         )
 
@@ -150,6 +156,9 @@ class Doctor:
         json_output: bool = False,
         junit_xml: bool = False,
         tap: bool = False,
+        github_actions: bool = False,
+        markdown: bool = False,
+        markdown_file: Optional[str] = None,
         fail_fast: bool = False,
         max_failures: Optional[int] = None,
         slow_threshold_ms: Optional[float] = None,
@@ -175,6 +184,9 @@ class Doctor:
             json_output=json_output,
             junit_xml=junit_xml,
             tap=tap,
+            github_actions=github_actions,
+            markdown=markdown,
+            markdown_file=markdown_file,
             fail_fast=fail_fast,
             max_failures=max_failures,
             slow_threshold_ms=slow_threshold_ms,
@@ -197,6 +209,9 @@ class Doctor:
         json_output: bool = False,
         junit_xml: bool = False,
         tap: bool = False,
+        github_actions: bool = False,
+        markdown: bool = False,
+        markdown_file: Optional[str] = None,
         fail_fast: bool = False,
         max_failures: Optional[int] = None,
         slow_threshold_ms: Optional[float] = None,
@@ -226,6 +241,9 @@ class Doctor:
             json_output=json_output,
             junit_xml=junit_xml,
             tap=tap,
+            github_actions=github_actions,
+            markdown=markdown,
+            markdown_file=markdown_file,
             fail_fast=fail_fast,
             max_failures=max_failures,
             slow_threshold_ms=slow_threshold_ms,
@@ -245,6 +263,7 @@ class Doctor:
                 skipped=sum(1 for r in all_results if r.status == "skipped"),
                 slow=sum(1 for r in all_results if r.is_slow),
                 error=sum(1 for r in all_results if r.status == "error"),
+                total=len(all_results),
             ),
             checks=[
                 CheckRecord(
@@ -278,6 +297,9 @@ class Doctor:
         json_output: bool,
         junit_xml: bool,
         tap: bool,
+        github_actions: bool,
+        markdown: bool,
+        markdown_file: Optional[str],
         fail_fast: bool,
         max_failures: Optional[int],
         slow_threshold_ms: Optional[float],
@@ -294,12 +316,16 @@ class Doctor:
             not json_output
             and not junit_xml
             and not tap
+            and not markdown
             and hasattr(out, "isatty")
             and out.isatty()
         )
         use_spinner = use_color and not quiet and max_concurrency == 1
 
-        checks = list(self._checks)
+        def _is_enabled(e: "Union[bool, Callable[[], bool]]") -> bool:
+            return e() if callable(e) else e
+
+        checks = [c for c in self._checks if _is_enabled(c.enabled)]
         if only:
             only_set = set(only)
             checks = [c for c in checks if c.tag in only_set]
@@ -407,14 +433,20 @@ class Doctor:
                 done[cd.name] = r
                 all_results.append(r)
 
-                if not json_output and not junit_xml and not tap and not quiet:
-                    if cd.tag != current_tag:
-                        current_tag = cd.tag
-                        print(
-                            f"\n{_c(f'[{current_tag}]', use_color, _BOLD)}",
-                            file=out,
-                        )
-                    _print_result(r, verbose=verbose, use_color=use_color, out=out)
+                if not json_output and not junit_xml and not tap and not markdown:
+                    if github_actions:
+                        annotation = _gha_annotation(r)
+                        if annotation is not None:
+                            print(annotation, file=out)
+
+                    if not quiet:
+                        if cd.tag != current_tag:
+                            current_tag = cd.tag
+                            print(
+                                f"\n{_c(f'[{current_tag}]', use_color, _BOLD)}",
+                                file=out,
+                            )
+                        _print_result(r, verbose=verbose, use_color=use_color, out=out)
 
         total_ms = (time.monotonic() - t0_total) * 1000
 
@@ -463,6 +495,7 @@ class Doctor:
                 "error": error_n,
                 "skipped": skip_n,
                 "slow": slow_n,
+                "total": len(all_results),
             },
             "exit_code": exit_code,
             "total_ms": round(total_ms, 1),
@@ -474,6 +507,8 @@ class Doctor:
             print(json.dumps(_payload, indent=2), file=out)
         elif tap:
             print(_render_tap(all_results), file=out)
+        elif markdown:
+            print(_render_markdown(all_results, total_ms), file=out)
         else:
             parts: List[str] = []
             if ok_n:
@@ -497,5 +532,8 @@ class Doctor:
         if junit_file:
             with open(junit_file, "w", encoding="utf-8") as f:
                 f.write(_render_junit_xml(all_results))
+        if markdown_file:
+            with open(markdown_file, "w", encoding="utf-8") as f:
+                f.write(_render_markdown(all_results, total_ms))
 
         return exit_code, all_results, total_ms
