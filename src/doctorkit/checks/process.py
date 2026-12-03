@@ -4,9 +4,15 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-from typing import Callable, Optional, Tuple
+from typing import Callable, Optional, Pattern, Tuple, Union
 
 from .._types import CheckResult
+
+_MAX_DETAIL_LEN = 2000
+
+
+def _truncate(s: str, max_len: int = _MAX_DETAIL_LEN) -> str:
+    return s if len(s) <= max_len else s[:max_len] + "…"
 
 
 def command_check(
@@ -60,6 +66,76 @@ def command_check(
                 status="warn",
                 message=f"{cmd} found but version check failed: {exc}",
             )
+
+    return _check
+
+
+def exec_check(
+    command: str,
+    *,
+    cwd: Optional[str] = None,
+    expected_exit_code: int = 0,
+    stdout_match: Optional[Union[str, Pattern[str]]] = None,
+    stderr_match: Optional[Union[str, Pattern[str]]] = None,
+    timeout: float = 5.0,
+) -> Callable[[], CheckResult]:
+    """Return a check function that runs *command* through a shell and
+    validates its exit code, stdout, and/or stderr.
+
+    *command* is passed to the shell as-is (``subprocess.run(..., shell=True)``),
+    so it may contain pipes, redirection, or multiple words (e.g. "npm test").
+    The command, exit code, and captured stdout/stderr are exposed on the
+    result's ``details``.
+    """
+    stdout_pattern = re.compile(stdout_match) if isinstance(stdout_match, str) else stdout_match
+    stderr_pattern = re.compile(stderr_match) if isinstance(stderr_match, str) else stderr_match
+
+    def _check() -> CheckResult:
+        try:
+            result = subprocess.run(
+                command,
+                shell=True,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            return CheckResult(
+                status="fail",
+                message=f"{command} timed out after {timeout:.0f}s",
+                details={"command": command, "exit_code": None, "stdout": "", "stderr": ""},
+            )
+
+        stdout = result.stdout or ""
+        stderr = result.stderr or ""
+        details = {
+            "command": command,
+            "exit_code": result.returncode,
+            "stdout": _truncate(stdout),
+            "stderr": _truncate(stderr),
+        }
+
+        if result.returncode != expected_exit_code:
+            return CheckResult(
+                status="fail",
+                message=f"{command} exited with code {result.returncode}, expected {expected_exit_code}",
+                hint=stderr.strip().splitlines()[0] if stderr.strip() else None,
+                details=details,
+            )
+        if stdout_pattern is not None and not stdout_pattern.search(stdout):
+            return CheckResult(
+                status="fail",
+                message=f"{command} stdout did not match {stdout_pattern.pattern!r}",
+                details=details,
+            )
+        if stderr_pattern is not None and not stderr_pattern.search(stderr):
+            return CheckResult(
+                status="fail",
+                message=f"{command} stderr did not match {stderr_pattern.pattern!r}",
+                details=details,
+            )
+        return CheckResult(status="ok", message=f"{command} exited {result.returncode}", details=details)
 
     return _check
 

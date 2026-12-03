@@ -14,7 +14,7 @@ from doctorkit.checks.filesystem import (
     writable_check,
 )
 from doctorkit.checks.network import port_available_check, ssl_cert_check
-from doctorkit.checks.process import command_check, git_status_check, _extract_version, _version_gte
+from doctorkit.checks.process import command_check, exec_check, git_status_check, _extract_version, _version_gte
 
 
 # ---------------------------------------------------------------------------
@@ -374,6 +374,38 @@ class TestCommandCheck:
         assert _version_gte("3.9", "3.11") is False
         assert _version_gte("18.0.0", "18.0") is True
         assert _version_gte("18.0", "18.0") is True
+
+
+class TestExecCheck:
+    def test_ok_when_exit_code_zero(self):
+        result = exec_check("exit 0")()
+        assert result.status == "ok"
+        assert result.details["exit_code"] == 0
+
+    def test_fail_when_exit_code_does_not_match(self):
+        result = exec_check("exit 3")()
+        assert result.status == "fail"
+        assert "exited with code 3" in result.message
+        assert result.details["exit_code"] == 3
+
+    def test_ok_when_expected_exit_code_matches_nonzero(self):
+        result = exec_check("exit 3", expected_exit_code=3)()
+        assert result.status == "ok"
+
+    def test_fail_when_stdout_does_not_match(self):
+        result = exec_check("echo hello", stdout_match="goodbye")()
+        assert result.status == "fail"
+        assert "stdout did not match" in result.message
+
+    def test_ok_when_stdout_matches(self):
+        result = exec_check("echo hello world", stdout_match="hello")()
+        assert result.status == "ok"
+        assert "hello world" in result.details["stdout"]
+
+    def test_fails_on_timeout(self):
+        result = exec_check("sleep 2", timeout=0.1)()
+        assert result.status == "fail"
+        assert "timed out" in result.message
 
 
 class TestEnvfileVarsCheck:

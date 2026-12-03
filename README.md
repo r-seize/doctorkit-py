@@ -228,6 +228,8 @@ A check function may return:
 
 The `hint` field appears indented below the check line - use it for actionable fix instructions.
 
+Any result can also carry a `details` field - a plain dict of structured diagnostic data (e.g. `{"expected": ..., "actual": ..., "host": ..., "port": ...}`). It's not shown in the default human output but is included in `details` on `CheckRecord` / the JSON `checks[]` entries, the TAP diagnostic block, and (with `verbose=True`) printed under the check line.
+
 
 ## Running checks
 
@@ -480,6 +482,7 @@ Badges are colored only when writing to a TTY. In non-TTY mode (CI, pipes, redir
       "status": "fail",
       "message": "ANTHROPIC_API_KEY is not set",
       "hint": "Run: export ANTHROPIC_API_KEY=sk-ant-...",
+      "details": null,
       "tag": "auth",
       "duration_ms": 12.0,
       "is_slow": false,
@@ -520,7 +523,7 @@ not ok 2 - auth/api-key-set
 ok 3 - auth/api-key-format # SKIP depends on 'api-key-set' which failed
 ```
 
-Each test line uses the `tag/check-name` format. Skipped checks include a `# SKIP` directive with the reason. Failed and warn checks include a YAML block with `message`, `hint`, `duration_ms`, and optionally `traceback` (for error status). Exit codes are unchanged.
+Each test line uses the `tag/check-name` format. Skipped checks include a `# SKIP` directive with the reason. Failed and warn checks include a YAML block with `message`, `hint`, `details` (when set), `duration_ms`, and optionally `traceback` (for error status). Exit codes are unchanged.
 
 ### JUnit XML output
 
@@ -748,7 +751,7 @@ doctor.add("no-todo",     file_content_check("src/app.py", r"TODO", should_match
 ### process
 
 ```python
-from doctorkit.checks.process import command_check, git_status_check
+from doctorkit.checks.process import command_check, exec_check, git_status_check
 
 # Verify a command exists on PATH, optionally enforce a minimum version
 doctor.add("node",   command_check("node",   min_version="18.0"), tag="tools")
@@ -758,9 +761,16 @@ doctor.add("git",    command_check("git",    min_version="2.0"), tag="tools")
 
 # Working tree clean - fails when `git status --porcelain` reports changes
 doctor.add("git-clean", git_status_check(), tag="tools")
+
+# Run an arbitrary command and validate its exit code, stdout, or stderr
+doctor.add(
+    "migrations-applied",
+    exec_check("python manage.py migrate --check", expected_exit_code=0, stdout_match="up to date"),
+    tag="tools",
+)
 ```
 
-`command_check` uses `shutil.which` to locate the command and `subprocess` to read its version output. `git_status_check` shells out to `git status --porcelain`. No external dependencies required.
+`command_check` uses `shutil.which` to locate the command and `subprocess` to read its version output. `git_status_check` shells out to `git status --porcelain`. `exec_check` runs the given command through a shell (`subprocess.run(..., shell=True)`) and validates its exit code (default: must be `0`) plus optional `stdout_match` / `stderr_match` patterns; the command, exit code, and captured stdout/stderr are exposed on the result's `details`. No external dependencies required.
 
 
 ## CLI: doctorkit init
@@ -919,6 +929,7 @@ class CheckRecord:
     status: str             # "ok", "warn", "fail", "error", or "skipped"
     message: str
     hint: str | None
+    details: dict[str, Any] | None
     tag: str
     duration_ms: float
     is_slow: bool
@@ -937,6 +948,7 @@ CheckResult(
     status="ok" | "warn" | "fail",
     message="human-readable description",
     hint="optional actionable fix",  # shown indented below for fail/warn
+    details={"expected": ..., "actual": ...},  # optional structured diagnostic data
 )
 ```
 

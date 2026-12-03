@@ -181,7 +181,7 @@ def _normalise(cd: _CheckDef, raw: Any, elapsed_ms: float) -> _Result:
     if isinstance(raw, CheckResult):
         return _Result(
             name=cd.name, status=raw.status, message=raw.message,
-            hint=raw.hint, tag=cd.tag, duration_ms=elapsed_ms,
+            hint=raw.hint, details=raw.details, tag=cd.tag, duration_ms=elapsed_ms,
         )
     return _Result(
         name=cd.name, status="ok", message=str(raw),

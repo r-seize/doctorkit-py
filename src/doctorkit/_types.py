@@ -6,7 +6,7 @@ Internal types (_CheckDef, _FixRunResult, _Result) stay private to the package.
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Callable, List, Literal, Optional, Union
+from typing import Any, Callable, Dict, List, Literal, Optional, Union
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -23,6 +23,9 @@ class CheckResult:
     status: CheckStatus
     message: str
     hint: Optional[str] = None
+    #: Structured diagnostic data (e.g. ``{"expected": ..., "actual": ...}``),
+    #: surfaced in JSON/verbose output.
+    details: Optional[Dict[str, Any]] = None
 
 
 @dataclasses.dataclass
@@ -87,6 +90,7 @@ class CheckRecord:
     status: CheckStatus
     message: str
     hint: Optional[str]
+    details: Optional[Dict[str, Any]]
     tag: str
     duration_ms: float
     is_slow: bool
@@ -119,6 +123,7 @@ class _Result:
     hint: Optional[str]
     tag: str
     duration_ms: float
+    details: Optional[Dict[str, Any]] = None
     skip_reason: Optional[str] = None
     is_slow: bool = False
     exc_traceback: Optional[str] = None  # populated only on status="error"

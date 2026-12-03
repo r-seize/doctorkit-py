@@ -17,7 +17,7 @@ from .filesystem import (
     file_exists_check,
     writable_check,
 )
-from .process import command_check, git_status_check
+from .process import command_check, exec_check, git_status_check
 
 __all__ = [
     "http_check",
@@ -34,5 +34,6 @@ __all__ = [
     "disk_space_check",
     "file_content_check",
     "command_check",
+    "exec_check",
     "git_status_check",
 ]

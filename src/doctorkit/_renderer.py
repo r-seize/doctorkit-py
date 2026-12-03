@@ -127,6 +127,10 @@ def _print_result(
     print(f"  {b} {r.name}: {r.message}{dur}", file=out)
     if r.hint:
         print(_c(f"    -> {r.hint}", use_color, _DIM), file=out)
+    if verbose and r.details:
+        for key, value in r.details.items():
+            rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+            print(_c(f"    {key}: {rendered}", use_color, _DIM), file=out)
     if r.status == "error" and verbose and r.exc_traceback:
         for line in r.exc_traceback.rstrip().splitlines():
             print(_c(f"    {line}", use_color, _DIM), file=out)
@@ -173,6 +177,8 @@ def _render_tap(results: List[_Result]) -> str:
             lines.append(f"  message: {json.dumps(r.message, ensure_ascii=False)}")
             if r.hint:
                 lines.append(f"  hint: {json.dumps(r.hint, ensure_ascii=False)}")
+            if r.details:
+                lines.append(f"  details: {json.dumps(r.details, ensure_ascii=False)}")
             lines.append(f"  duration_ms: {round(r.duration_ms)}")
             if r.exc_traceback:
                 lines.append(f"  traceback: {json.dumps(r.exc_traceback, ensure_ascii=False)}")
